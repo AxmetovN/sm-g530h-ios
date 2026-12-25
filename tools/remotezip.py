@@ -6,13 +6,23 @@ with HTTP range requests, without downloading the whole archive.
 Usage: python tools/remotezip.py <url> list
        python tools/remotezip.py <url> get <member> <outfile>
 """
-import struct, sys, urllib.request, zlib, os
+import struct, sys, urllib.request, zlib, os, time, http.client
 
 
 def fetch(url, start, end):
     req = urllib.request.Request(url, headers={'Range': f'bytes={start}-{end}'})
-    with urllib.request.urlopen(req) as r:
-        return r.read()
+    for attempt in range(1, 11):
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = r.read()
+            if len(data) != end - start + 1:
+                raise OSError('short read')
+            return data
+        except (OSError, http.client.HTTPException) as err:
+            if attempt == 10:
+                raise
+            print(f'\n  retry {attempt}: {err}', flush=True)
+            time.sleep(10)
 
 
 def size_of(url):
