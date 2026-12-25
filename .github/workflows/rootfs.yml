@@ -86,7 +86,7 @@ jobs:
           DEV=$(hdiutil attach -nomount -noverify gtelroot.sparseimage | awk 'NR==1{print $1}')
           echo "device $DEV"
           sudo dd if="${DEV/disk/rdisk}" bs=4m | zstd -T0 -6 -o gtelroot.img.zst
-          hdiutil detach "$DEV"
+          hdiutil detach "$DEV" || true
           ls -l gtelroot.img.zst
 
       - uses: actions/upload-artifact@v4
