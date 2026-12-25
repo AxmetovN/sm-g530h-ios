@@ -82,7 +82,7 @@ jobs:
             sleep 10
           done
           test ! -d /tmp/root/sbin
-          brew install zstd
+          command -v zstd || brew install zstd
           DEV=$(hdiutil attach -nomount -noverify gtelroot.sparseimage | awk 'NR==1{print $1}')
           echo "device $DEV"
           sudo dd if="${DEV/disk/rdisk}" bs=4m | zstd -T0 -6 -o gtelroot.img.zst
