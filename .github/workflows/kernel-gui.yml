@@ -1,0 +1,20 @@
+name: kernel-gui
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patch the kernel
+        run: |
+          clang --version
+          python3 tools/ci_patch.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-gui
+          path: |
+            out/kernel.fast
+            out/kernel.slow
