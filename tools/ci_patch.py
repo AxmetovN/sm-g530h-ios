@@ -69,7 +69,8 @@ for name, fast in (('fast', '1'), ('slow', '0')):
 CAVE, END, CALL, KEYS = 0xFFFFFFF00748F430, 0xFFFFFFF00748FEF0, 0xFFFFFFF00748C1D4, 0xFFFFFFF00748F430
 SYMS = dict(ml_io_map=0xFFFFFFF00742E610, IODelay=0xFFFFFFF00797DB10, IOSleep=0xFFFFFFF00797DAF0,
             kernel_thread_start=0xFFFFFFF007301650, thread_deallocate=0xFFFFFFF0072FF8C0,
-            printf=0xFFFFFFF0072CD260, sweet_hid_touch=0xFFFFFFF007A4CDC0)
+            printf=0xFFFFFFF0072CD260, sweet_hid_touch=0xFFFFFFF007A4CDC0,
+            sweet_hid_key=0xFFFFFFF007A4CCC0)
 CROSS = 'aarch64-linux-gnu-'
 script = os.path.join(OUT, 'touch.ld')
 open(script, 'w').write('SECTIONS { . = %#x; .text : { *(.text.entry) *(.text*) *(.rodata*) } '
@@ -93,5 +94,11 @@ for name in ('fast', 'slow'):
     data = bytearray(open(kern, 'rb').read())
     assert data[fo(CALL):fo(CALL) + 4] == jump(0x94000000, CALL, KEYS)   # bl sweet_keys_init
     data[fo(CAVE):fo(CAVE) + len(code)] = code                           # bt541_start is at the old address
+    # The eMMC path never reaches the old call site: start the thread from the log stub instead.
+    T, STUB, LOG = END - 0x20, 0xFFFFFFF007B1E978, 0xFFFFFFF00748D050
+    assert len(code) <= T - CAVE and data[fo(STUB):fo(STUB) + 4] == jump(0x94000000, STUB, LOG)
+    data[fo(T):fo(T) + 20] = (struct.pack('<I', 0xA9BF7BFD) + jump(0x94000000, T + 4, LOG) +
+                              jump(0x94000000, T + 8, CAVE) + struct.pack('<II', 0xA8C17BFD, 0xD65F03C0))
+    data[fo(STUB):fo(STUB) + 4] = jump(0x94000000, STUB, T)
     open(kern, 'wb').write(data)
     print('touch driver:', len(code), 'bytes ->', kern)
