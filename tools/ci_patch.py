@@ -64,3 +64,34 @@ for name, fast in (('fast', '1'), ('slow', '0')):
     data[fo(stub):fo(stub) + 8] = jump(0x94000000, stub, log) + jump(0x14000000, stub + 4, back)
     open(kern, 'wb').write(data)
     print('built', kern)
+
+# 5. Touchscreen: compile bt541_touch.c into the space of the unused Xiaomi key driver.
+CAVE, END, CALL, KEYS = 0xFFFFFFF00748F430, 0xFFFFFFF00748FEF0, 0xFFFFFFF00748C1D4, 0xFFFFFFF00748F430
+SYMS = dict(ml_io_map=0xFFFFFFF00742E610, IODelay=0xFFFFFFF00797DB10, IOSleep=0xFFFFFFF00797DAF0,
+            kernel_thread_start=0xFFFFFFF007301650, thread_deallocate=0xFFFFFFF0072FF8C0,
+            printf=0xFFFFFFF0072CD260, sweet_hid_touch=0xFFFFFFF007A4CDC0)
+CROSS = 'aarch64-linux-gnu-'
+script = os.path.join(OUT, 'touch.ld')
+open(script, 'w').write('SECTIONS { . = %#x; .text : { *(.text.entry) *(.text*) *(.rodata*) } '
+                        '.data : { *(.data*) *(.bss*) *(COMMON) } /DISCARD/ : { *(.note*) *(.comment) *(.eh_frame) } }\n' % CAVE)
+elf, blob = os.path.join(OUT, 'touch.elf'), os.path.join(OUT, 'touch.bin')
+subprocess.check_call([CROSS + 'gcc', '-Os', '-ffreestanding', '-fno-pic', '-fno-pie', '-no-pie', '-nostdlib', '-static',
+    '-mgeneral-regs-only', '-ffixed-x18', '-fno-stack-protector', '-fno-builtin', '-fno-tree-loop-distribute-patterns', '-fno-omit-frame-pointer',
+    '-mbranch-protection=none', '-mno-outline-atomics', '-fno-asynchronous-unwind-tables', '-Wl,--build-id=none',
+    '-Wl,-T,' + script] + ['-Wl,--defsym,%s=%#x' % kv for kv in SYMS.items()] +
+    [os.path.join(ROOT, 'tools/bt541_touch.c'), os.path.join(ROOT, 'tools/kp.S'), '-o', elf])
+sections = subprocess.check_output([CROSS + 'size', '-A', elf], text=True)
+assert not any(l.startswith('.data') and l.split()[1] != '0' for l in sections.splitlines()), sections
+subprocess.check_call([CROSS + 'objcopy', '-O', 'binary', '-j', '.text', elf, blob])
+code = open(blob, 'rb').read()
+assert len(code) <= END - CAVE, len(code)
+entry = [l.split()[0] for l in subprocess.check_output([CROSS + 'nm', elf], text=True).splitlines()
+         if l.endswith(' bt541_start')]
+assert int(entry[0], 16) == CAVE
+for name in ('fast', 'slow'):
+    kern = os.path.join(OUT, 'kernel.' + name)
+    data = bytearray(open(kern, 'rb').read())
+    assert data[fo(CALL):fo(CALL) + 4] == jump(0x94000000, CALL, KEYS)   # bl sweet_keys_init
+    data[fo(CAVE):fo(CAVE) + len(code)] = code                           # bt541_start is at the old address
+    open(kern, 'wb').write(data)
+    print('touch driver:', len(code), 'bytes ->', kern)
