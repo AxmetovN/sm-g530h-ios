@@ -12,12 +12,15 @@ extern void IOSleep(unsigned ms);
 extern int kernel_thread_start(void (*fn)(void *, int), void *arg, void **thread);
 extern void thread_deallocate(void *thread);
 extern void sweet_hid_touch(int finger, int down, int x, int y);
+extern void sweet_hid_key(int key, int down);      /* 1 volume up, 3 home */
 extern void kp(const char *fmt, u64 a, u64 b);   /* printf with Darwin's stack varargs */
 
 #define SDA 18
 #define SCL 19
 #define INT 13
 #define PWR 73
+#define HOME 109             /* buttons are active low */
+#define VOLUP 107
 #define ADDR 0x20
 #define FINGERS 5
 
@@ -147,24 +150,31 @@ static void touch_thread(void *arg, int result)
 	volatile u32 *pscl = (volatile u32 *)ml_io_map(0x01000000UL + SCL * 0x1000UL, 0x1000);
 	volatile u32 *pint = (volatile u32 *)ml_io_map(0x01000000UL + INT * 0x1000UL, 0x1000);
 	volatile u32 *ppwr = (volatile u32 *)ml_io_map(0x01000000UL + PWR * 0x1000UL, 0x1000);
-	if (!psda || !pscl || !pint || !ppwr) return;
+	volatile u32 *phome = (volatile u32 *)ml_io_map(0x01000000UL + HOME * 0x1000UL, 0x1000);
+	volatile u32 *pvol = (volatile u32 *)ml_io_map(0x01000000UL + VOLUP * 0x1000UL, 0x1000);
+	if (!psda || !pscl || !pint || !ppwr || !phome || !pvol) return;
+	phome[0] = 0x003; pvol[0] = 0x003;       /* inputs, pull-up */
 	struct bus b = { psda, pscl, psda + 1, pscl + 1 };
 	psda[1] = 0; pscl[1] = 0;                /* output latch low: open drain */
 	sda(&b, 1); scl(&b, 1);
 	pint[0] = 0x003;                         /* input, pull-up */
 	ppwr[1] = 0; ppwr[0] = 0x200; IOSleep(100);
 	ppwr[1] = 2; IOSleep(100);               /* power on */
-	int tries = 0;
+	int tries = 0, touch = 1;
 	while (chip_init(&b)) {
-		if (++tries == 5) { kp("BT541: giving up, sda %d scl %d\n", *b.io_sda & 1, *b.io_scl & 1); return; }
+		if (++tries == 5) { kp("BT541: giving up, sda %d scl %d\n", *b.io_sda & 1, *b.io_scl & 1); touch = 0; break; }
 		IOSleep(1000);
 	}
+	int home = 0, vol = 0;
 	u32 active = 0, logged = 0;
 	int lx[FINGERS], ly[FINGERS];
 	for (int i = 0; i < FINGERS; i++) { lx[i] = 0; ly[i] = 0; }
 	for (;;) {
 		IOSleep(8);
-		if (pint[1] & 1) continue;           /* nothing to report */
+		int h = !(phome[1] & 1), v = !(pvol[1] & 1);
+		if (h != home) { home = h; sweet_hid_key(3, h); kp("BUTTON: home %d\n", (u64)h, 0); }
+		if (v != vol) { vol = v; sweet_hid_key(1, v); kp("BUTTON: volume up %d\n", (u64)v, 0); }
+		if (!touch || (pint[1] & 1)) continue;   /* no touch to report */
 		u8 ev[4 + FINGERS * 6];
 		if (rd(&b, 0x0080, ev, sizeof(ev))) { IOSleep(100); continue; }
 		for (int i = 0; i < FINGERS; i++) {
