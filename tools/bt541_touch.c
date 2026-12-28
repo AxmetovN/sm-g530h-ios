@@ -15,6 +15,16 @@ extern void sweet_hid_touch(int finger, int down, int x, int y);
 extern void sweet_hid_key(int key, int down);      /* 1 volume up, 3 home */
 extern void kp(const char *fmt, u64 a, u64 b);   /* printf with Darwin's stack varargs */
 
+extern void *unserialize(const char *xml, void **err);              /* OSUnserializeXML */
+extern int set_property(void *entry, const char *key, void *object);  /* IORegistryEntry::setProperty */
+extern void *volatile g_touch, *volatile g_buttons;                  /* the two SweetHID services */
+
+#define PLUGIN "<string>IOHIDFamily.kext/PlugIns/IOHIDLib.plugin</string>"
+/* No room left in the first cave: this part goes over the unused DTrace fasttrap ioctl. */
+static const char types_xml[] __attribute__((section(".extra.ro"))) =
+	"<dict><key>7DDEECA8-A7B4-11DA-8A0E-0014519758EF</key>" PLUGIN
+	"<key>0516B563-B15B-11DA-96EB-0014519758EF</key>" PLUGIN "</dict>";
+
 #define SDA 18
 #define SCL 19
 #define INT 13
@@ -138,12 +148,23 @@ static void fix_colors(void)
 		pipe[0x34 / 4] = now;
 		ctl[0x18 / 4] = 1u << 3;
 	}
-	kp("COLORS: unpack 0x%x -> 0x%x\n", (u64)old, (u64)(seen == 3 ? now : old));
+}
+
+/* backboardd opens an HID service only through the plug-in named in IOCFPlugInTypes. */
+static __attribute__((noinline, section(".extra.text"))) void publish_plugins(void)
+{
+	for (int i = 0; i < 100 && !(g_touch && g_buttons); i++) IOSleep(100);
+	void *types = unserialize(types_xml, 0);
+	void *a = g_touch, *b = g_buttons;
+	if (types && a) set_property(a, "IOCFPlugInTypes", types);
+	if (types && b) set_property(b, "IOCFPlugInTypes", types);
+	kp("HIDPLUG: types %d services %d\n", types != 0, (a != 0) + (b != 0));
 }
 
 static void touch_thread(void *arg, int result)
 {
 	(void)arg; (void)result;
+	publish_plugins();
 	IOSleep(20000);                          /* let the display and HID services come up */
 	fix_colors();
 	volatile u32 *psda = (volatile u32 *)ml_io_map(0x01000000UL + SDA * 0x1000UL, 0x1000);
@@ -166,14 +187,14 @@ static void touch_thread(void *arg, int result)
 		IOSleep(1000);
 	}
 	int home = 0, vol = 0;
-	u32 active = 0, logged = 0;
+	u32 active = 0;
 	int lx[FINGERS], ly[FINGERS];
 	for (int i = 0; i < FINGERS; i++) { lx[i] = 0; ly[i] = 0; }
 	for (;;) {
 		IOSleep(8);
 		int h = !(phome[1] & 1), v = !(pvol[1] & 1);
-		if (h != home) { home = h; sweet_hid_key(3, h); kp("BUTTON: home %d\n", (u64)h, 0); }
-		if (v != vol) { vol = v; sweet_hid_key(1, v); kp("BUTTON: volume up %d\n", (u64)v, 0); }
+		if (h != home) { home = h; sweet_hid_key(3, h); }
+		if (v != vol) { vol = v; sweet_hid_key(1, v); }
 		if (!touch || (pint[1] & 1)) continue;   /* no touch to report */
 		u8 ev[4 + FINGERS * 6];
 		if (rd(&b, 0x0080, ev, sizeof(ev))) { IOSleep(100); continue; }
@@ -184,7 +205,6 @@ static void touch_thread(void *arg, int result)
 			int down = (s & 1) && !(s & 8) && x < 540 && y < 960;
 			if (down) {
 				lx[i] = x; ly[i] = y;
-				if (!(active & (1u << i)) && logged < 40) { logged++; kp("BT541: down x %d y %d\n", x, y); }
 				active |= 1u << i;
 				sweet_hid_touch(i, 1, x * 2, y * 5 / 2);   /* the HID driver expects 1080x2400 */
 			} else if (active & (1u << i)) {
